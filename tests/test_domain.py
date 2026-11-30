@@ -144,6 +144,19 @@ class TestDomainServices(unittest.TestCase):
         with self.assertRaises(FrozenInstanceError):
             entries[0].amount = Decimal("999.00")  # type: ignore[misc]
 
+    def test_deposit_rejects_negative_amount(self):
+        acc = Account(id = 1, user_id = 1)
+
+        with self.assertRaises(InvalidAmountError):
+            deposit(acc, Decimal("-10.00"))
+        self.assertEqual(acc.balance, Decimal("0.00"))
+
+    def test_transfer_preserves_description(self):
+        source = Account(id = 1, user_id = 1, balance = Decimal("3000.00"))
+        destination = Account(id = 2, user_id = 2)
+        tx, _ = transfer(source, destination, Decimal("800.00"), description= "Aluguel")
+
+        self.assertEqual(tx.description, "Aluguel")
 
 if __name__ == "__main__":
     unittest.main()
