@@ -15,16 +15,21 @@ O projeto está sendo construído de dentro para fora em etapas incrementais —
 ## Arquitetura (Implementado vs. Planejado)
 
 ```mermaid
-flowchart LR
+flowchart TD
     Client["Cliente HTTP (Fase 4)"] -.-> API["API REST — FastAPI + JWT (Fase 4)"]
     API -.-> Redis["Redis — Rate Limit (Fase 5)"]
     API -.-> Webhook["Webhook em Background (Fase 4)"]
-    API -.-> Domain["Domínio Puro — domain/ (Fase 2 ✅)"]
-    API -.-> Infra["Persistência — SQLAlchemy + Alembic (Fase 3)"]
-    Infra -.-> PG["PostgreSQL — 5 tabelas + constraints + índices (Fase 1 ✅)"]
+    API -.-> Infra["Persistência / Repositório — SQLAlchemy + Alembic (Fase 3)"]
+    Infra -.-> Domain["Domínio Puro — domain/ (Fase 2 ✅)"]
+    Infra -.-> PG["PostgreSQL — 5 tabelas + 4 índices (Fase 1 ✅)"]
+
+    classDef done fill:#064e3b,stroke:#10b981,stroke-width:2px,color:#ecfdf5;
+    classDef planned fill:#1e293b,stroke:#64748b,stroke-dasharray: 5 5,color:#cbd5e1;
+    class Domain,PG done;
+    class Client,API,Redis,Webhook,Infra planned;
 ```
 
-> Linhas pontilhadas representam camadas planejadas no roadmap; as **Fases 1 e 2** já estão implementadas e cobertas por testes automatizados neste repositório.
+> Caixas em **verde** (`Fase 1` e `Fase 2`) já estão implementadas e testadas neste repositório; caixas pontilhadas representam camadas planejadas no roadmap. `domain/` não importa ORM nem framework web.
 
 ## Decisões técnicas
 
