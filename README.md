@@ -1,16 +1,30 @@
 # PyLedger
 
-Motor de transações financeiras (depósitos e transferências entre contas) com ledger imutável e controle de idempotência, escrito em Python e PostgreSQL.
+Motor de transações financeiras (depósitos e transferências entre contas) com ledger contábil imutável e controle de idempotência, escrito em Python 3 e PostgreSQL.
 
-O projeto está sendo construído em etapas incrementais, começando pela integridade do banco de dados e pelas regras puras de domínio antes de acoplar ORM, framework web e infraestrutura.
+O projeto está sendo construído de dentro para fora em etapas incrementais — começando pela integridade do banco relacional e pelas regras puras de domínio antes de acoplar ORM, framework web e infraestrutura.
 
 ## Estado atual
 
-- [x] **Fase 1 — Banco de dados (PostgreSQL):** modelagem relacional com 5 tabelas, constraints de integridade, índices e bateria de 11 testes de validação em PL/pgSQL.
+- [x] **Fase 1 — Banco de dados (PostgreSQL):** modelagem relacional com 5 tabelas, constraints de integridade, 4 índices e bateria de 11 testes de validação em PL/pgSQL.
 - [x] **Fase 2 — Domínio em Python puro:** entidades, enums, exceções padronizadas, regras de depósito/transferência e 16 testes unitários (`unittest`).
-- [ ] **Fase 3 — Persistência e concorrência:** integração com PostgreSQL via SQLAlchemy 2.0 + Alembic, controle real de idempotência e locks transacionais (`SELECT FOR UPDATE`).
-- [ ] **Fase 4 — API REST e autenticação:** endpoints em FastAPI, autenticação JWT e notificação via webhook.
-- [ ] **Fase 5 — Infraestrutura e testes de carga:** Docker Compose, rate limiting com Redis, testes com `pytest` e CI no GitHub Actions.
+- [ ] **Fase 3 — Persistência e concorrência:** integração com PostgreSQL via SQLAlchemy 2.0 + Alembic, controle real de idempotência (`SHA-256`) e locks transacionais (`SELECT FOR UPDATE` ordenado por `id`).
+- [ ] **Fase 4 — API REST e autenticação:** endpoints em FastAPI, validação Pydantic v2, autenticação JWT, proteção anti-IDOR e notificação via webhook.
+- [ ] **Fase 5 — Infraestrutura e testes de carga:** Docker Compose, rate limiting com Redis, testes de concorrência com `pytest` e CI no GitHub Actions.
+
+## Arquitetura (Implementado vs. Planejado)
+
+```mermaid
+flowchart LR
+    Client["Cliente HTTP (Fase 4)"] -.-> API["API REST — FastAPI + JWT (Fase 4)"]
+    API -.-> Redis["Redis — Rate Limit (Fase 5)"]
+    API -.-> Webhook["Webhook em Background (Fase 4)"]
+    API -.-> Domain["Domínio Puro — domain/ (Fase 2 ✅)"]
+    API -.-> Infra["Persistência — SQLAlchemy + Alembic (Fase 3)"]
+    Infra -.-> PG["PostgreSQL — 5 tabelas + constraints + índices (Fase 1 ✅)"]
+```
+
+> Linhas pontilhadas representam camadas planejadas no roadmap; as **Fases 1 e 2** já estão implementadas e cobertas por testes automatizados neste repositório.
 
 ## Decisões técnicas
 
@@ -19,6 +33,12 @@ O projeto está sendo construído em etapas incrementais, começando pela integr
 - **Integridade garantida no banco:** CPF armazenado como `CHAR(11)` com regex (preservando zeros à esquerda), `CHECK (balance >= 0)` em `accounts` e regra composta em `transactions` garantindo que depósitos tenham conta de origem nula e transferências tenham origem e destino distintos.
 - **Idempotência:** unicidade composta em `(user_id, key)` na tabela `idempotency_keys`, mantendo `request_hash` sem `UNIQUE` para permitir que um mesmo usuário realize transferências futuras com o mesmo valor usando novas chaves.
 - **Domínio desacoplado:** `domain/` não depende de ORM nem de framework web. Todas as validações rodam antes de alterar qualquer saldo em memória.
+
+## Trade-offs e limitações atuais
+
+- **Por que começar pelo banco e domínio puro antes da API?** Em sistemas financeiros, regras como saldo não negativo, partidas dobradas (`DEBIT`/`CREDIT`) e validação monetária não podem depender de uma rota HTTP ou de um framework específico. Construir o núcleo primeiro mantém os testes unitários instantâneos (sem banco nem rede) e reduz acoplamento estrutural.
+- **Persistência ainda desacoplada do Python:** o schema SQL (`sql/schema.sql`) e o domínio (`domain/`) já espelham os mesmos enums, tipos e invariantes, mas a ponte transacional entre ambos será entregue na **Fase 3** (SQLAlchemy 2.0 + Alembic).
+- **Concorrência multi-processo:** hoje a atomicidade das regras é validada em memória nos testes unitários e via constraints no PostgreSQL; a proteção contra *race conditions* e *deadlocks* sob requisições simultâneas entra na **Fase 3** com `SELECT ... FOR UPDATE` ordenando as contas por `id` crescente.
 
 ## Estrutura do repositório
 
@@ -36,6 +56,23 @@ pyledger/
     └── test_domain.py   # 16 testes unitários do domínio
 ```
 
+## Exemplo de uso do domínio (Python)
+
+```python
+from decimal import Decimal
+from domain.entities import Account
+from domain.services import deposit, transfer
+
+alice = Account(id=1, user_id=10)
+bob = Account(id=2, user_id=20)
+
+tx_dep, dep_entries = deposit(alice, Decimal("250.00"), description="Depósito inicial")
+tx_trf, trf_entries = transfer(alice, bob, Decimal("75.50"), description="Pagamento #42")
+
+print(alice.balance, bob.balance)          # 174.50 75.50
+print(tx_trf.status, len(trf_entries))     # COMPLETED 2 (1 DEBIT + 1 CREDIT)
+```
+
 ## Como rodar os testes
 
 ### Testes unitários (Python 3.11+, sem dependências externas)
@@ -44,6 +81,20 @@ Na raiz do projeto:
 
 ```bash
 python -m unittest discover -s tests -v
+```
+
+Saída esperada:
+
+```text
+test_deposit_rejects_inactive_accounts_without_mutating_balance ... ok
+test_deposit_rejects_negative_amount ... ok
+test_deposit_success ... ok
+test_ledger_entry_is_immutable ... ok
+...
+----------------------------------------------------------------------
+Ran 16 tests in 0.001s
+
+OK
 ```
 
 ### Validação do schema no PostgreSQL
