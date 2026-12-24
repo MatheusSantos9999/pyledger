@@ -34,11 +34,11 @@ class IdempotencyConflictError(DomainError):
     code = 'IDEMPOTENCY_CONFLICT'
 
 
-class UserNotFound(DomainError):
+class UserNotFoundError(DomainError):
     code = "USER_NOT_FOUND"
 
 
-class AccountNotFound(DomainError):
+class AccountNotFoundError(DomainError):
     code = "ACCOUNT_NOT_FOUND"
 
 
