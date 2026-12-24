@@ -32,4 +32,16 @@ class InsufficientBalanceError(DomainError):
 
 class IdempotencyConflictError(DomainError):
     code = 'IDEMPOTENCY_CONFLICT'
+
+
+class UserNotFound(DomainError):
+    code = "USER_NOT_FOUND"
+
+
+class AccountNotFound(DomainError):
+    code = "ACCOUNT_NOT_FOUND"
+
+
+class DuplicateUserError(DomainError):
+    code = "DUPLICATE_USER"
    
