@@ -10,7 +10,9 @@ O projeto está sendo construído de dentro para fora em etapas incrementais —
 - [x] **Fase 2 — Domínio em Python puro:** entidades, enums, exceções padronizadas (`DomainError` + erros de negócio/conflito/recurso não encontrado), regras de depósito/transferência e 16 testes unitários (`unittest`).
 - [ ] **Fase 3 — Persistência, migrations e concorrência (em andamento):**
   - [x] **3A — Conexão e ORM (SQLAlchemy 2.0 + `psycopg` 3):** configuração *fail-fast* via `.env`, fábrica de `Engine`/`Session` parametrizável para testes e 5 ORM models 1:1 com o PostgreSQL (constraints nomeadas, 4 índices e `lazy="raise"`).
-  - [ ] **3B — Repositório transacional:** integração com `domain/`, controle real de idempotência (`SHA-256`), locks transacionais (`SELECT ... FOR UPDATE` ordenado por `id`) e extrato paginado.
+  - [ ] **3B — Repositório transacional (em andamento):**
+    - [x] Criação atômica de usuário + conta (`DuplicateUserError` via SQLSTATE `23505`), consultas de conta, depósito com `FOR UPDATE` e transferência com lock ordenado (`ORDER BY accounts.id ASC FOR UPDATE`) integrados ao `domain/`.
+    - [ ] Controle real de idempotência (`SHA-256` + savepoint em `idempotency_keys`) e extrato paginado (`created_at DESC`).
   - [ ] **3C / 3D — Migrations e testes de integração:** Alembic conectado ao `Base.metadata` e suíte automatizada em `pytest` contra `pyledger_test`.
 - [ ] **Fase 4 — API REST e autenticação:** endpoints em FastAPI, validação Pydantic v2, autenticação JWT, proteção anti-IDOR e notificação via webhook.
 - [ ] **Fase 5 — Infraestrutura e testes de carga:** Docker Compose, rate limiting com Redis, testes de concorrência com `pytest` e CI no GitHub Actions.
@@ -66,7 +68,8 @@ pyledger/
 │   └── db/
 │       ├── config.py        # Leitura fail-fast de DATABASE_URL e TEST_DATABASE_URL (.env)
 │       ├── session.py       # Engine (psycopg 3, pool_pre_ping) e sessionmaker parametrizável
-│       └── models.py        # 5 ORM models SQLAlchemy 2.0 (1:1 com PostgreSQL, 4 índices, lazy="raise")
+│       ├── models.py        # 5 ORM models SQLAlchemy 2.0 (1:1 com PostgreSQL, 4 índices, lazy="raise")
+│       └── repository.py    # Operações ACID persistidas (usuário/conta, depósito e transferência com FOR UPDATE)
 ├── sql/
 │   ├── schema.sql           # DDL das 5 tabelas, constraints e 4 índices
 │   └── test_schema.sql      # 11 testes em PL/pgSQL com ROLLBACK ao final

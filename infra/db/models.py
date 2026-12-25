@@ -1,14 +1,25 @@
+"""Modelos ORM SQLAlchemy 2.0 espelhando 1:1 o schema relacional do PostgreSQL."""
+
 from datetime import datetime
 from decimal import Decimal
 from typing import List, Optional
 from sqlalchemy import BigInteger, CHAR, CheckConstraint, UniqueConstraint, DateTime, ForeignKey, Identity, Numeric, String, Text, func, Index
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
+
 class Base(DeclarativeBase):
+    """Classe base declarativa compartilhada pelos modelos ORM do PyLedger."""
+
     pass
 
 
 class UserModel(Base):
+    """Modelo ORM da tabela ``users`` (cadastro e credenciais de usuários).
+
+    Mantém unicidade de ``email`` e ``cpf`` (validado por regex de 11 dígitos)
+    e relacionamentos com ``lazy="raise"`` para evitar carregamentos implícitos.
+    """
+
     __tablename__ = "users"
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
@@ -28,6 +39,12 @@ class UserModel(Base):
 
 
 class AccountModel(Base):
+    """Modelo ORM da tabela ``accounts`` (conta financeira vinculada 1:1 a um usuário).
+
+    Garante saldo não negativo em precisão decimal fixa (``NUMERIC(12, 2)``),
+    código de moeda ISO de 3 letras maiúsculas e estados válidos de conta.
+    """
+
     __tablename__ = "accounts"
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(always=True),  primary_key=True)
@@ -51,6 +68,12 @@ class AccountModel(Base):
 
 
 class TransactionModel(Base):
+    """Modelo ORM da tabela ``transactions`` (depósitos e transferências).
+
+    Enforça via ``chk_source_account`` que depósitos tenham conta de origem nula
+    e transferências possuam origem e destino distintos, além de índices nas duas FKs.
+    """
+
     __tablename__ = "transactions"
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
@@ -79,6 +102,12 @@ class TransactionModel(Base):
 
 
 class LedgerEntryModel(Base):
+    """Modelo ORM da tabela ``ledger_entries`` (lançamentos contábeis imutáveis).
+
+    Registra partidas de ``DEBIT`` e ``CREDIT`` associadas a uma transação e conta,
+    com índice composto ``(account_id, created_at DESC)`` otimizado para extratos.
+    """
+
     __tablename__ = "ledger_entries"
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
@@ -100,6 +129,12 @@ class LedgerEntryModel(Base):
 
 
 class IdempotencyKeyModel(Base):
+    """Modelo ORM da tabela ``idempotency_keys`` (controle de idempotência).
+
+    Aplica unicidade composta em ``(user_id, key)`` sem restringir ``request_hash``
+    como único, permitindo operações futuras com mesmo payload em novas chaves.
+    """
+
     __tablename__ = "idempotency_keys"
 
     id: Mapped[int] = mapped_column(BigInteger, Identity(always=True), primary_key=True)
@@ -117,5 +152,3 @@ class IdempotencyKeyModel(Base):
         CheckConstraint("status IN('PROCESSING', 'COMPLETED', 'FAILED')", name="check_status"),
         UniqueConstraint("user_id", "key", name="idempotency_key"),
     )
-
- 
