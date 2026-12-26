@@ -1,6 +1,6 @@
 """Repositório transacional ligando a camada de domínio pura ao PostgreSQL via SQLAlchemy."""
 
-from infra.db.models import AccountModel, UserModel, TransactionModel, LedgerEntryModel
+from infra.db.models import AccountModel, UserModel, TransactionModel, LedgerEntryModel, IdempotencyKeyModel
 from domain.services import deposit, transfer
 from domain.entities import Account
 from domain.enums import AccountStatus
@@ -9,6 +9,8 @@ from decimal import Decimal
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError,DataError
+from hashlib import sha256
+from json import dumps
 
 
 def _to_domain_account(account_model: AccountModel) -> Account:
@@ -33,6 +35,26 @@ def _persist_transaction_and_entries():
         repositório para eliminar duplicação entre depósito e transferência.
     """
     pass
+
+
+def _compute_request_hash(payload:dict) -> str:
+    """Calcula o hash SHA-256 determinístico de um payload em JSON canônico.
+
+    Ordena as chaves e remove espaços supérfluos antes da codificação em UTF-8,
+    garantindo que payloads semanticamente equivalentes produzam o mesmo digest
+    de 64 caracteres hexadecimais para validação de idempotência.
+
+    Args:
+        payload: Dicionário serializável em JSON representando os parâmetros
+            da operação financeira.
+
+    Returns:
+        String hexadecimal SHA-256 de 64 caracteres.
+    """
+    canonical_json = dumps(payload, sort_keys=True, separators=(",",":"), ensure_ascii=False)
+    request_hash = sha256(canonical_json.encode("utf-8")).hexdigest()
+
+    return request_hash
 
 
 def create_user_with_account(session: Session, full_name:str, email:str, cpf:str, password_hash:str, currency:str = "BRL") -> tuple[UserModel, AccountModel]:
@@ -229,3 +251,14 @@ def execute_transfer(session:Session, source_account_id:int, destination_account
         raise
 
     return tx_model
+
+
+def get_account_statement(sessin:Session, account_id: int, limit: int = 20, offset: int = 0) -> list[LedgerEntryModel]:
+    """Retorna o extrato paginado de lançamentos contábeis de uma conta.
+
+    Note:
+        Placeholder intencional: será implementado na próxima etapa (Parte 3
+        do repositório) junto com a consulta ordenada por ``created_at DESC``
+        e controle de idempotência.
+    """
+    pass
