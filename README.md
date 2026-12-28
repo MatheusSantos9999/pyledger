@@ -1,8 +1,8 @@
 # PyLedger
 
-Motor de transações financeiras (depósitos e transferências entre contas) com ledger contábil imutável e controle de idempotência, escrito em Python 3, SQLAlchemy 2.0 e PostgreSQL.
+Motor de transações financeiras (depósitos e transferências entre contas) com ledger contábil imutável, locks transacionais anti-deadlock e controle real de idempotência (`SHA-256`), escrito em Python 3, SQLAlchemy 2.0 e PostgreSQL.
 
-O projeto está sendo construído de dentro para fora em etapas incrementais — começando pela integridade do banco relacional e pelas regras puras de domínio antes de acoplar persistência transacional, framework web e infraestrutura.
+O projeto está sendo construído de dentro para fora em etapas incrementais — começando pela integridade do banco relacional, regras puras de domínio e camada transacional antes de acoplar framework web e infraestrutura.
 
 ## Estado atual
 
@@ -10,10 +10,8 @@ O projeto está sendo construído de dentro para fora em etapas incrementais —
 - [x] **Fase 2 — Domínio em Python puro:** entidades, enums, exceções padronizadas (`DomainError` + erros de negócio/conflito/recurso não encontrado), regras de depósito/transferência e 16 testes unitários (`unittest`).
 - [ ] **Fase 3 — Persistência, migrations e concorrência (em andamento):**
   - [x] **3A — Conexão e ORM (SQLAlchemy 2.0 + `psycopg` 3):** configuração *fail-fast* via `.env`, fábrica de `Engine`/`Session` parametrizável para testes e 5 ORM models 1:1 com o PostgreSQL (constraints nomeadas, 4 índices e `lazy="raise"`).
-  - [ ] **3B — Repositório transacional (em andamento):**
-    - [x] Criação atômica de usuário + conta (`DuplicateUserError` via SQLSTATE `23505`), consultas de conta, depósito com `FOR UPDATE` e transferência com lock ordenado (`ORDER BY accounts.id ASC FOR UPDATE`) integrados ao `domain/`.
-    - [ ] Controle real de idempotência (`SHA-256` + savepoint em `idempotency_keys`) e extrato paginado (`created_at DESC`).
-  - [ ] **3C / 3D — Migrations e testes de integração:** Alembic conectado ao `Base.metadata` e suíte automatizada em `pytest` contra `pyledger_test`.
+  - [x] **3B — Repositório transacional completo (`infra/db/repository.py`):** criação atômica de usuário + conta (`DuplicateUserError` via SQLSTATE `23505`), consultas de conta, depósito com `FOR UPDATE`, transferência com lock ordenado (`ORDER BY accounts.id ASC FOR UPDATE`), idempotência real via `SHA-256` canônico + `SAVEPOINT` (`session.begin_nested()`) e extrato paginado (`created_at DESC, id DESC`).
+  - [ ] **3C / 3D — Migrations e suíte de integração:** Alembic conectado ao `Base.metadata` e testes automatizados em `pytest` contra `pyledger_test`.
 - [ ] **Fase 4 — API REST e autenticação:** endpoints em FastAPI, validação Pydantic v2, autenticação JWT, proteção anti-IDOR e notificação via webhook.
 - [ ] **Fase 5 — Infraestrutura e testes de carga:** Docker Compose, rate limiting com Redis, testes de concorrência com `pytest` e CI no GitHub Actions.
 
@@ -24,34 +22,36 @@ flowchart TD
     Client["Cliente HTTP (Fase 4)"] -.-> API["API REST — FastAPI + JWT (Fase 4)"]
     API -.-> Redis["Redis — Rate Limit (Fase 5)"]
     API -.-> Webhook["Webhook em Background (Fase 4)"]
-    API -.-> Repo["Repositório Transacional & Alembic (Fase 3B–3C)"]
-    Repo -.-> Domain["Domínio Puro — domain/ (Fase 2 ✅)"]
-    Repo -.-> ORM["Config, Sessão & 5 ORM Models — infra/db/ (Fase 3A ✅)"]
+    API -.-> Repo["Repositório Transacional — FOR UPDATE & SHA-256 (Fase 3B ✅)"]
+    Repo --> Domain["Domínio Puro — domain/ (Fase 2 ✅)"]
+    Repo --> ORM["Config, Sessão & 5 ORM Models — infra/db/ (Fase 3A ✅)"]
+    Migrations["Migrations — Alembic & pytest (Fase 3C–3D)"] -.-> ORM
     ORM --> PG["PostgreSQL — 5 tabelas + 4 índices (Fase 1 ✅)"]
 
     classDef done fill:#064e3b,stroke:#10b981,stroke-width:2px,color:#ecfdf5;
     classDef planned fill:#1e293b,stroke:#64748b,stroke-dasharray: 5 5,color:#cbd5e1;
-    class Domain,ORM,PG done;
-    class Client,API,Redis,Webhook,Repo planned;
+    class Domain,ORM,Repo,PG done;
+    class Client,API,Redis,Webhook,Migrations planned;
 ```
 
-> Caixas em **verde** (`Fase 1`, `Fase 2` e `Fase 3A`) já estão implementadas e validadas neste repositório; caixas pontilhadas representam camadas planejadas no roadmap. `domain/` permanece 100% puro e não importa SQLAlchemy nem framework web.
+> Caixas em **verde** (`Fase 1`, `Fase 2`, `Fase 3A` e `Fase 3B`) já estão implementadas e validadas contra PostgreSQL 18; caixas pontilhadas representam camadas planejadas no roadmap. `domain/` permanece 100% puro e não importa SQLAlchemy nem framework web.
 
 ## Decisões técnicas
 
-- **Precisão monetária:** valores guardados como `NUMERIC(12, 2)` no PostgreSQL e manipulados com `Decimal` no Python e nos models (`Mapped[Decimal]`, nunca `float`). Valores não finitos (`NaN`, `Infinity`), `<= 0` ou com mais de duas casas decimais são rejeitados.
+- **Precisão monetária:** valores guardados como `NUMERIC(12, 2)` no PostgreSQL e manipulados com `Decimal` no Python e nos models (`Mapped[Decimal]`, nunca `float`). Valores não finitos (`NaN`, `Infinity`), `<= 0` ou com mais de duas casas decimais são rejeitados antes de tocar no banco.
 - **Ledger imutável e auditoria:** cada operação gera lançamentos (`DEBIT`/`CREDIT`) em `ledger_entries`. Em Python, `LedgerEntry` usa `@dataclass(frozen=True)`. As chaves estrangeiras não utilizam `ON DELETE CASCADE` (nem no SQL nem nos models) para impedir perda de histórico financeiro; encerramento de conta usa status (`CLOSED`).
-- **Integridade garantida no banco e espelhada 1:1 no ORM:** PKs usam `BIGINT GENERATED ALWAYS AS IDENTITY` (`Identity(always=True)`), CPF usa `CHAR(11)` com regex (preservando zeros à esquerda), `CHECK (balance >= 0)` em `accounts`, e regra composta `chk_source_account` em `transactions`. Todas as constraints (`CheckConstraint`, `UniqueConstraint`) e os 4 índices (incluindo `(account_id, created_at DESC)`) possuem nomes explícitos nos models para facilitar migrations previsíveis no Alembic.
+- **Lock transacional anti-deadlock (`ORDER BY accounts.id ASC FOR UPDATE`):** em transferências (`execute_transfer`), as contas de origem e destino são buscadas e travadas em uma única consulta ordenada por `id` crescente. Se duas transferências opostas (`A → B` e `B → A`) chegarem simultaneamente, ambas adquirem locks na mesma ordem determinística, eliminando *deadlocks* e *race conditions* de saldo.
+- **Idempotência real com JSON canônico (`SHA-256`) e `SAVEPOINT`:** ao receber `(user_id, idempotency_key)`, o repositório normaliza o valor monetário (`validate_amount`), gera o hash `SHA-256` em JSON canônico ordenado (`sort_keys=True`) e reserva a chave em `idempotency_keys` (`status='PROCESSING'`) dentro de `session.begin_nested()`. Em caso de colisão em `(user_id, key)` (SQLSTATE `23505`), apenas o savepoint sofre rollback: payloads divergentes ou chaves em `PROCESSING`/`FAILED` levantam `IdempotencyConflictError`, enquanto chaves `COMPLETED` com mesmo hash retornam a `TransactionModel` original sem alterar saldos. Como `request_hash` não tem `UNIQUE`, o mesmo usuário pode repetir o mesmo valor em novas chaves.
+- **Integridade garantida no banco e espelhada 1:1 no ORM:** PKs usam `BIGINT GENERATED ALWAYS AS IDENTITY` (`Identity(always=True)`), CPF usa `CHAR(11)` com regex (preservando zeros à esquerda), `CHECK (balance >= 0)` em `accounts`, e regra composta `chk_source_account` em `transactions`. Todas as constraints (`CheckConstraint`, `UniqueConstraint`) e os 4 índices (incluindo `(account_id, created_at DESC)`) possuem nomes explícitos nos models para migrations previsíveis no Alembic.
 - **Prevenção estrita de N+1 (`lazy="raise"`):** todos os relacionamentos ORM em `infra/db/models.py` usam `lazy="raise"`. Em vez de permitir *lazy loads* silenciosos ou *over-fetching* fixo durante transações travadas por lock, qualquer tentativa implícita de carregar relações dispara `InvalidRequestError`, exigindo estratégias explícitas por query (`selectinload` / `joinedload`) quando necessário.
 - **Configuração segura e sessão preparada para testes:** `infra/db/config.py` valida variáveis obrigatórias em modo *fail-fast* (`ValueError` em `None` ou string só com espaços, sem fallback hardcoded de senha). `infra/db/session.py` configura `pool_pre_ping=True`, `autoflush=False` e `expire_on_commit=False`, aceitando `database_url` / `engine` opcionais para isolar o banco `pyledger_test` nos testes.
-- **Idempotência:** unicidade composta em `(user_id, key)` na tabela `idempotency_keys`, mantendo `request_hash` sem `UNIQUE` para permitir que um mesmo usuário realize transferências futuras com o mesmo valor usando novas chaves.
-- **Domínio desacoplado:** `domain/` não depende de ORM nem de framework web. Todas as validações rodam antes de alterar qualquer saldo em memória.
+- **Domínio desacoplado:** `domain/` não depende de ORM nem de framework web. O repositório converte `AccountModel → Account`, executa as regras puras de `domain/services.py` e persiste transação + lançamentos + conclusão da chave de idempotência em uma única transação ACID (com `rollback()` completo em qualquer falha).
 
 ## Trade-offs e limitações atuais
 
-- **Por que começar pelo banco, domínio puro e ORM antes da API?** Em sistemas financeiros, regras como saldo não negativo, partidas dobradas (`DEBIT`/`CREDIT`), validação monetária e constraints de schema não podem depender de uma rota HTTP ou framework. Construir o núcleo primeiro mantém os testes unitários instantâneos (sem banco nem rede) e reduz acoplamento estrutural.
-- **Camada de repositório ainda em construção:** os 5 ORM models, a conexão via `psycopg` 3 e o DDL já foram validados contra PostgreSQL 18, mas a ponte transacional (`infra/db/repository.py`) ligando `domain/` ao banco será entregue na próxima etapa (**Fase 3B**).
-- **Concorrência multi-processo e migrations:** a proteção contra *race conditions* e *deadlocks* sob requisições simultâneas (`SELECT ... FOR UPDATE` ordenando contas por `id` crescente), o versionamento de schema via Alembic e a bateria de integração em `pytest` concluem a **Fase 3**.
+- **Por que construir banco, domínio puro e repositório transacional antes da API?** Em sistemas financeiros, invariantes como saldo não negativo, partidas dobradas (`DEBIT`/`CREDIT`), locks anti-deadlock e idempotência não podem depender de uma rota HTTP ou framework. Construir o núcleo primeiro mantém os testes unitários instantâneos (sem banco nem rede) e reduz acoplamento estrutural.
+- **Migrations e suíte persistente em `pytest` como próximos passos imediatos:** a camada `infra/db/repository.py` já está implementada e validada contra PostgreSQL 18; o versionamento formal do schema via **Alembic** (**Fase 3C**) e a suíte automatizada de integração em **`pytest`** commitada em `tests/` (**Fase 3D**) concluem a **Fase 3**.
+- **Concorrência sob carga multi-thread/multi-processo:** o lock ordenado (`ORDER BY accounts.id ASC FOR UPDATE`) já está implementado no repositório; o teste de estresse concorrente com múltiplas threads simultâneas entra na **Fase 5** junto com Docker Compose, Redis e CI no GitHub Actions.
 
 ## Estrutura do repositório
 
@@ -69,7 +69,7 @@ pyledger/
 │       ├── config.py        # Leitura fail-fast de DATABASE_URL e TEST_DATABASE_URL (.env)
 │       ├── session.py       # Engine (psycopg 3, pool_pre_ping) e sessionmaker parametrizável
 │       ├── models.py        # 5 ORM models SQLAlchemy 2.0 (1:1 com PostgreSQL, 4 índices, lazy="raise")
-│       └── repository.py    # Operações ACID persistidas (usuário/conta, depósito e transferência com FOR UPDATE)
+│       └── repository.py    # Repositório ACID (usuário/conta, depósito, transferência FOR UPDATE, idempotência SHA-256 e extrato)
 ├── sql/
 │   ├── schema.sql           # DDL das 5 tabelas, constraints e 4 índices
 │   └── test_schema.sql      # 11 testes em PL/pgSQL com ROLLBACK ao final
