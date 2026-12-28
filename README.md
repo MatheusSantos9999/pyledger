@@ -11,7 +11,8 @@ O projeto está sendo construído de dentro para fora em etapas incrementais —
 - [ ] **Fase 3 — Persistência, migrations e concorrência (em andamento):**
   - [x] **3A — Conexão e ORM (SQLAlchemy 2.0 + `psycopg` 3):** configuração *fail-fast* via `.env`, fábrica de `Engine`/`Session` parametrizável para testes e 5 ORM models 1:1 com o PostgreSQL (constraints nomeadas, 4 índices e `lazy="raise"`).
   - [x] **3B — Repositório transacional completo (`infra/db/repository.py`):** criação atômica de usuário + conta (`DuplicateUserError` via SQLSTATE `23505`), consultas de conta, depósito com `FOR UPDATE`, transferência com lock ordenado (`ORDER BY accounts.id ASC FOR UPDATE`), idempotência real via `SHA-256` canônico + `SAVEPOINT` (`session.begin_nested()`), extrato paginado (`created_at DESC, id DESC`) e **14 testes de integração reais contra PostgreSQL** (`tests/test_repository.py`).
-  - [ ] **3C / 3D — Migrations e migração da suíte para `pytest`:** Alembic conectado ao `Base.metadata` e evolução dos testes de integração com fixtures em `pytest`.
+  - [ ] **3C — Migrations com Alembic (em andamento):** ambiente inicializado (`alembic.ini` sem credenciais + `alembic/env.py` conectado a `get_database_url()` e `Base.metadata`, validado via `alembic current`); próxima etapa: migration inicial (`--autogenerate`), revisão manual e validação de `upgrade`/`downgrade`.
+  - [ ] **3D — Evolução da suíte de testes:** migração e expansão dos testes de integração com fixtures em `pytest`.
 - [ ] **Fase 4 — API REST e autenticação:** endpoints em FastAPI, validação Pydantic v2, autenticação JWT, proteção anti-IDOR e notificação via webhook.
 - [ ] **Fase 5 — Infraestrutura e testes de carga:** Docker Compose, rate limiting com Redis, testes de concorrência com `pytest` e CI no GitHub Actions.
 
@@ -50,7 +51,7 @@ flowchart TD
 ## Trade-offs e limitações atuais
 
 - **Por que construir banco, domínio puro e repositório transacional antes da API?** Em sistemas financeiros, invariantes como saldo não negativo, partidas dobradas (`DEBIT`/`CREDIT`), locks anti-deadlock e idempotência não podem depender de uma rota HTTP ou framework. Construir o núcleo primeiro mantém os testes unitários instantâneos (sem banco nem rede) e reduz acoplamento estrutural.
-- **Migrations com Alembic como próximo passo imediato:** a camada `infra/db/repository.py` já está coberta por 14 testes reais contra PostgreSQL (`tests/test_repository.py` em `unittest`); o versionamento formal do schema via **Alembic** (**Fase 3C**) e a evolução da suíte para fixtures em **`pytest`** (**Fase 3D**) concluem a **Fase 3**.
+- **Migrations com Alembic em andamento:** a camada `infra/db/repository.py` já está coberta por 14 testes reais contra PostgreSQL (`tests/test_repository.py` em `unittest`), e o ambiente do **Alembic** já está configurado em `alembic.ini` + `alembic/env.py` (URL dinâmica via `.env` e `target_metadata = Base.metadata`). A geração/revisão da migration inicial (**Fase 3C**) e a evolução da suíte para fixtures em **`pytest`** (**Fase 3D**) concluem a **Fase 3**.
 - **Concorrência sob carga multi-thread/multi-processo:** o lock ordenado (`ORDER BY accounts.id ASC FOR UPDATE`) já está implementado no repositório; o teste de estresse concorrente com múltiplas threads simultâneas entra na **Fase 5** junto com Docker Compose, Redis e CI no GitHub Actions.
 
 ## Estrutura do repositório
@@ -59,7 +60,12 @@ flowchart TD
 pyledger/
 ├── .env.example             # Modelo de variáveis de ambiente (DATABASE_URL e TEST_DATABASE_URL)
 ├── LICENSE                  # Licença MIT
-├── requirements.txt         # Dependências Python fixadas (SQLAlchemy, psycopg[binary], python-dotenv)
+├── alembic.ini              # Configuração do Alembic (sem credenciais hardcoded)
+├── requirements.txt         # Dependências Python fixadas (SQLAlchemy, Alembic, psycopg[binary], python-dotenv)
+├── alembic/
+│   ├── env.py               # Ponte dinâmica com get_database_url() e Base.metadata
+│   ├── script.py.mako       # Template de geração de scripts de migration
+│   └── versions/            # Diretório de migrations versionadas (Fase 3C)
 ├── domain/
 │   ├── entities.py          # Account, Transaction e LedgerEntry (frozen)
 │   ├── enums.py             # Enums alinhados aos CHECKs do PostgreSQL
