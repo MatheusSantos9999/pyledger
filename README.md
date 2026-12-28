@@ -10,8 +10,8 @@ O projeto está sendo construído de dentro para fora em etapas incrementais —
 - [x] **Fase 2 — Domínio em Python puro:** entidades, enums, exceções padronizadas (`DomainError` + erros de negócio/conflito/recurso não encontrado), regras de depósito/transferência e 16 testes unitários (`unittest`).
 - [ ] **Fase 3 — Persistência, migrations e concorrência (em andamento):**
   - [x] **3A — Conexão e ORM (SQLAlchemy 2.0 + `psycopg` 3):** configuração *fail-fast* via `.env`, fábrica de `Engine`/`Session` parametrizável para testes e 5 ORM models 1:1 com o PostgreSQL (constraints nomeadas, 4 índices e `lazy="raise"`).
-  - [x] **3B — Repositório transacional completo (`infra/db/repository.py`):** criação atômica de usuário + conta (`DuplicateUserError` via SQLSTATE `23505`), consultas de conta, depósito com `FOR UPDATE`, transferência com lock ordenado (`ORDER BY accounts.id ASC FOR UPDATE`), idempotência real via `SHA-256` canônico + `SAVEPOINT` (`session.begin_nested()`) e extrato paginado (`created_at DESC, id DESC`).
-  - [ ] **3C / 3D — Migrations e suíte de integração:** Alembic conectado ao `Base.metadata` e testes automatizados em `pytest` contra `pyledger_test`.
+  - [x] **3B — Repositório transacional completo (`infra/db/repository.py`):** criação atômica de usuário + conta (`DuplicateUserError` via SQLSTATE `23505`), consultas de conta, depósito com `FOR UPDATE`, transferência com lock ordenado (`ORDER BY accounts.id ASC FOR UPDATE`), idempotência real via `SHA-256` canônico + `SAVEPOINT` (`session.begin_nested()`), extrato paginado (`created_at DESC, id DESC`) e **14 testes de integração reais contra PostgreSQL** (`tests/test_repository.py`).
+  - [ ] **3C / 3D — Migrations e migração da suíte para `pytest`:** Alembic conectado ao `Base.metadata` e evolução dos testes de integração com fixtures em `pytest`.
 - [ ] **Fase 4 — API REST e autenticação:** endpoints em FastAPI, validação Pydantic v2, autenticação JWT, proteção anti-IDOR e notificação via webhook.
 - [ ] **Fase 5 — Infraestrutura e testes de carga:** Docker Compose, rate limiting com Redis, testes de concorrência com `pytest` e CI no GitHub Actions.
 
@@ -50,7 +50,7 @@ flowchart TD
 ## Trade-offs e limitações atuais
 
 - **Por que construir banco, domínio puro e repositório transacional antes da API?** Em sistemas financeiros, invariantes como saldo não negativo, partidas dobradas (`DEBIT`/`CREDIT`), locks anti-deadlock e idempotência não podem depender de uma rota HTTP ou framework. Construir o núcleo primeiro mantém os testes unitários instantâneos (sem banco nem rede) e reduz acoplamento estrutural.
-- **Migrations e suíte persistente em `pytest` como próximos passos imediatos:** a camada `infra/db/repository.py` já está implementada e validada contra PostgreSQL 18; o versionamento formal do schema via **Alembic** (**Fase 3C**) e a suíte automatizada de integração em **`pytest`** commitada em `tests/` (**Fase 3D**) concluem a **Fase 3**.
+- **Migrations com Alembic como próximo passo imediato:** a camada `infra/db/repository.py` já está coberta por 14 testes reais contra PostgreSQL (`tests/test_repository.py` em `unittest`); o versionamento formal do schema via **Alembic** (**Fase 3C**) e a evolução da suíte para fixtures em **`pytest`** (**Fase 3D**) concluem a **Fase 3**.
 - **Concorrência sob carga multi-thread/multi-processo:** o lock ordenado (`ORDER BY accounts.id ASC FOR UPDATE`) já está implementado no repositório; o teste de estresse concorrente com múltiplas threads simultâneas entra na **Fase 5** junto com Docker Compose, Redis e CI no GitHub Actions.
 
 ## Estrutura do repositório
@@ -59,6 +59,7 @@ flowchart TD
 pyledger/
 ├── .env.example             # Modelo de variáveis de ambiente (DATABASE_URL e TEST_DATABASE_URL)
 ├── LICENSE                  # Licença MIT
+├── requirements.txt         # Dependências Python fixadas (SQLAlchemy, psycopg[binary], python-dotenv)
 ├── domain/
 │   ├── entities.py          # Account, Transaction e LedgerEntry (frozen)
 │   ├── enums.py             # Enums alinhados aos CHECKs do PostgreSQL
@@ -74,7 +75,8 @@ pyledger/
 │   ├── schema.sql           # DDL das 5 tabelas, constraints e 4 índices
 │   └── test_schema.sql      # 11 testes em PL/pgSQL com ROLLBACK ao final
 └── tests/
-    └── test_domain.py       # 16 testes unitários do domínio
+    ├── test_domain.py       # 16 testes unitários do domínio (sem dependências externas)
+    └── test_repository.py   # 14 testes de integração reais contra PostgreSQL (ACID, FOR UPDATE, SHA-256, extrato)
 ```
 
 ## Exemplo de uso do domínio (Python)
@@ -94,13 +96,25 @@ print(alice.balance, bob.balance)          # 174.50 75.50
 print(tx_trf.status, len(trf_entries))     # COMPLETED 2 (1 DEBIT + 1 CREDIT)
 ```
 
-## Como rodar os testes e validar a camada ORM
+## Como rodar os testes
 
-### 1. Testes unitários do domínio (Python 3.11+, sem dependências externas)
+### 1. Testes unitários do domínio (Python 3.11+, sem banco e sem dependências externas)
 
 Na raiz do projeto:
 
 ```bash
+python -m unittest tests/test_domain.py -v
+```
+
+### 2. Suíte completa (16 unitários + 14 integração contra PostgreSQL real = 30 testes)
+
+Crie um ambiente virtual, instale as dependências via `requirements.txt`, configure seu `.env` a partir do `.env.example` e crie o banco vazio `pyledger_test` no PostgreSQL *(a suíte valida que o nome do banco contém `"test"` antes de criar/truncar tabelas)*:
+
+```bash
+python -m venv .venv
+pip install -r requirements.txt
+cp .env.example .env
+createdb -U postgres pyledger_test
 python -m unittest discover -s tests -v
 ```
 
@@ -108,30 +122,13 @@ Saída esperada:
 
 ```text
 test_deposit_rejects_inactive_accounts_without_mutating_balance ... ok
-test_deposit_rejects_negative_amount ... ok
-test_deposit_success ... ok
-test_ledger_entry_is_immutable ... ok
 ...
+test_execute_transfer_persists_both_directions_with_ordered_for_update_lock ... ok
+test_transfer_idempotency_replay_conflict_new_key_and_rollback_on_failure ... ok
 ----------------------------------------------------------------------
-Ran 16 tests in 0.002s
+Ran 30 tests in 1.781s
 
 OK
-```
-
-### 2. Ambiente local da camada `infra/db/` (SQLAlchemy 2.0 + PostgreSQL)
-
-Crie um ambiente virtual, instale as dependências e configure seu `.env` a partir do `.env.example`:
-
-```bash
-python -m venv .venv
-pip install sqlalchemy "psycopg[binary]" python-dotenv
-cp .env.example .env
-```
-
-Valide o mapeamento ORM e o DDL compilado para o dialeto PostgreSQL:
-
-```bash
-python -c "from sqlalchemy.orm import configure_mappers; from infra.db.models import Base; configure_mappers(); print(list(Base.metadata.tables.keys()))"
 ```
 
 ### 3. Validação do schema no PostgreSQL
