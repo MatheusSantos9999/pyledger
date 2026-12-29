@@ -11,7 +11,7 @@ O projeto está sendo construído de dentro para fora em etapas incrementais —
 - [ ] **Fase 3 — Persistência, migrations e concorrência (em andamento):**
   - [x] **3A — Conexão e ORM (SQLAlchemy 2.0 + `psycopg` 3):** configuração *fail-fast* via `.env`, fábrica de `Engine`/`Session` parametrizável para testes e 5 ORM models 1:1 com o PostgreSQL (constraints nomeadas, 4 índices e `lazy="raise"`).
   - [x] **3B — Repositório transacional completo (`infra/db/repository.py`):** criação atômica de usuário + conta (`DuplicateUserError` via SQLSTATE `23505`), consultas de conta, depósito com `FOR UPDATE`, transferência com lock ordenado (`ORDER BY accounts.id ASC FOR UPDATE`), idempotência real via `SHA-256` canônico + `SAVEPOINT` (`session.begin_nested()`), extrato paginado (`created_at DESC, id DESC`) e **14 testes de integração reais contra PostgreSQL** (`tests/test_repository.py`).
-  - [ ] **3C — Migrations com Alembic (em andamento):** ambiente inicializado (`alembic.ini` sem credenciais + `alembic/env.py` conectado a `get_database_url()` e `Base.metadata`, validado via `alembic current`); próxima etapa: migration inicial (`--autogenerate`), revisão manual e validação de `upgrade`/`downgrade`.
+  - [x] **3C — Migrations com Alembic:** ambiente configurado (`alembic.ini` sem credenciais com `file_template` cronológico, `alembic/env.py` conectado a `get_database_url()`, `Base.metadata` e `compare_server_default=True`), migration inicial revisada 1:1 com o schema (`16912ee76812_create_initial_tables.py`), ciclo `upgrade head` → `downgrade base` → `upgrade head` validado, `alembic check` com **zero drift** e **11/11 testes PL/pgSQL** passando sobre o banco migrado pelo Alembic.
   - [ ] **3D — Evolução da suíte de testes:** migração e expansão dos testes de integração com fixtures em `pytest`.
 - [ ] **Fase 4 — API REST e autenticação:** endpoints em FastAPI, validação Pydantic v2, autenticação JWT, proteção anti-IDOR e notificação via webhook.
 - [ ] **Fase 5 — Infraestrutura e testes de carga:** Docker Compose, rate limiting com Redis, testes de concorrência com `pytest` e CI no GitHub Actions.
@@ -26,16 +26,16 @@ flowchart TD
     API -.-> Repo["Repositório Transacional — FOR UPDATE & SHA-256 (Fase 3B ✅)"]
     Repo --> Domain["Domínio Puro — domain/ (Fase 2 ✅)"]
     Repo --> ORM["Config, Sessão & 5 ORM Models — infra/db/ (Fase 3A ✅)"]
-    Migrations["Migrations — Alembic & pytest (Fase 3C–3D)"] -.-> ORM
+    Migrations["Migrations — Alembic (Fase 3C ✅)"] --> ORM
     ORM --> PG["PostgreSQL — 5 tabelas + 4 índices (Fase 1 ✅)"]
 
     classDef done fill:#064e3b,stroke:#10b981,stroke-width:2px,color:#ecfdf5;
     classDef planned fill:#1e293b,stroke:#64748b,stroke-dasharray: 5 5,color:#cbd5e1;
-    class Domain,ORM,Repo,PG done;
-    class Client,API,Redis,Webhook,Migrations planned;
+    class Domain,ORM,Repo,Migrations,PG done;
+    class Client,API,Redis,Webhook planned;
 ```
 
-> Caixas em **verde** (`Fase 1`, `Fase 2`, `Fase 3A` e `Fase 3B`) já estão implementadas e validadas contra PostgreSQL 18; caixas pontilhadas representam camadas planejadas no roadmap. `domain/` permanece 100% puro e não importa SQLAlchemy nem framework web.
+> Caixas em **verde** (`Fase 1`, `Fase 2`, `Fase 3A`, `Fase 3B` e `Fase 3C`) já estão implementadas e validadas contra PostgreSQL 18; caixas pontilhadas representam camadas planejadas no roadmap. `domain/` permanece 100% puro e não importa SQLAlchemy nem framework web.
 
 ## Decisões técnicas
 
@@ -46,12 +46,13 @@ flowchart TD
 - **Integridade garantida no banco e espelhada 1:1 no ORM:** PKs usam `BIGINT GENERATED ALWAYS AS IDENTITY` (`Identity(always=True)`), CPF usa `CHAR(11)` com regex (preservando zeros à esquerda), `CHECK (balance >= 0)` em `accounts`, e regra composta `chk_source_account` em `transactions`. Todas as constraints (`CheckConstraint`, `UniqueConstraint`) e os 4 índices (incluindo `(account_id, created_at DESC)`) possuem nomes explícitos nos models para migrations previsíveis no Alembic.
 - **Prevenção estrita de N+1 (`lazy="raise"`):** todos os relacionamentos ORM em `infra/db/models.py` usam `lazy="raise"`. Em vez de permitir *lazy loads* silenciosos ou *over-fetching* fixo durante transações travadas por lock, qualquer tentativa implícita de carregar relações dispara `InvalidRequestError`, exigindo estratégias explícitas por query (`selectinload` / `joinedload`) quando necessário.
 - **Configuração segura e sessão preparada para testes:** `infra/db/config.py` valida variáveis obrigatórias em modo *fail-fast* (`ValueError` em `None` ou string só com espaços, sem fallback hardcoded de senha). `infra/db/session.py` configura `pool_pre_ping=True`, `autoflush=False` e `expire_on_commit=False`, aceitando `database_url` / `engine` opcionais para isolar o banco `pyledger_test` nos testes.
+- **Migrations versionadas e verificadas com Alembic (`zero drift`):** o `alembic.ini` não armazena credenciais (a URL é injetada dinamicamente via `get_database_url()` no `alembic/env.py` com escape de `%`), usa `file_template` cronológico e `compare_server_default=True`. A migration inicial (`16912ee76812`) foi revisada 1:1 contra `sql/schema.sql` — preservando `Identity(always=True)`, `CheckConstraint`s, `UniqueConstraint` e o índice composto `(account_id, created_at DESC)` — e validada tanto em `upgrade`/`downgrade`/`alembic check` quanto nos 11 testes PL/pgSQL.
 - **Domínio desacoplado:** `domain/` não depende de ORM nem de framework web. O repositório converte `AccountModel → Account`, executa as regras puras de `domain/services.py` e persiste transação + lançamentos + conclusão da chave de idempotência em uma única transação ACID (com `rollback()` completo em qualquer falha).
 
 ## Trade-offs e limitações atuais
 
 - **Por que construir banco, domínio puro e repositório transacional antes da API?** Em sistemas financeiros, invariantes como saldo não negativo, partidas dobradas (`DEBIT`/`CREDIT`), locks anti-deadlock e idempotência não podem depender de uma rota HTTP ou framework. Construir o núcleo primeiro mantém os testes unitários instantâneos (sem banco nem rede) e reduz acoplamento estrutural.
-- **Migrations com Alembic em andamento:** a camada `infra/db/repository.py` já está coberta por 14 testes reais contra PostgreSQL (`tests/test_repository.py` em `unittest`), e o ambiente do **Alembic** já está configurado em `alembic.ini` + `alembic/env.py` (URL dinâmica via `.env` e `target_metadata = Base.metadata`). A geração/revisão da migration inicial (**Fase 3C**) e a evolução da suíte para fixtures em **`pytest`** (**Fase 3D**) concluem a **Fase 3**.
+- **Evolução da suíte para `pytest` (Fase 3D):** os 30 testes Python atuais (`16` unitários + `14` de integração real contra PostgreSQL) rodam em `unittest` sem dependências extras; a migração para fixtures e parametrização em **`pytest`** fecha a **Fase 3** antes da camada HTTP em FastAPI.
 - **Concorrência sob carga multi-thread/multi-processo:** o lock ordenado (`ORDER BY accounts.id ASC FOR UPDATE`) já está implementado no repositório; o teste de estresse concorrente com múltiplas threads simultâneas entra na **Fase 5** junto com Docker Compose, Redis e CI no GitHub Actions.
 
 ## Estrutura do repositório
@@ -63,9 +64,10 @@ pyledger/
 ├── alembic.ini              # Configuração do Alembic (sem credenciais hardcoded)
 ├── requirements.txt         # Dependências Python fixadas (SQLAlchemy, Alembic, psycopg[binary], python-dotenv)
 ├── alembic/
-│   ├── env.py               # Ponte dinâmica com get_database_url() e Base.metadata
+│   ├── env.py               # Ponte dinâmica com get_database_url(), Base.metadata e compare_server_default=True
 │   ├── script.py.mako       # Template de geração de scripts de migration
-│   └── versions/            # Diretório de migrations versionadas (Fase 3C)
+│   └── versions/
+│       └── 2026_12_29_1838-16912ee76812_create_initial_tables.py  # Migration inicial 1:1 com PostgreSQL
 ├── domain/
 │   ├── entities.py          # Account, Transaction e LedgerEntry (frozen)
 │   ├── enums.py             # Enums alinhados aos CHECKs do PostgreSQL
@@ -137,14 +139,15 @@ Ran 30 tests in 1.781s
 OK
 ```
 
-### 3. Validação do schema no PostgreSQL
+### 3. Migrations com Alembic e validação do schema no PostgreSQL
 
-Crie um banco vazio e execute o schema seguido da bateria de testes (o script roda dentro de `BEGIN ... ROLLBACK`, sem deixar dados no banco):
+Crie o banco vazio `pyledger_dev`, aplique o schema via **Alembic**, verifique se não há drift (`alembic check`) e opcionalmente rode a bateria de 11 testes em PL/pgSQL (executa dentro de `BEGIN ... ROLLBACK`, sem deixar dados no banco):
 
 ```bash
 createdb -U postgres pyledger_dev
-psql -U postgres -d pyledger_dev -f sql/schema.sql
+alembic upgrade head
+alembic check
 psql -U postgres -d pyledger_dev -f sql/test_schema.sql
 ```
 
-*(Também pode ser executado diretamente na Query Tool do pgAdmin 4).*
+*(O script `sql/schema.sql` permanece como referência DDL original da Fase 1; a partir da Fase 3C, o versionamento oficial do banco é feito pelo Alembic.)*
